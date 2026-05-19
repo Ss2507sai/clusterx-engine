@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ClusterX · Outbound Engine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet" />
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#080810;font-family:'Syne',sans-serif;color:#fff;min-height:100vh}
+  input,select,textarea,button{font-family:'Syne',sans-serif}
+  input::placeholder,textarea::placeholder{color:#444}
+  ::-webkit-scrollbar{width:4px;height:4px}
+  ::-webkit-scrollbar-track{background:#0e0e1a}
+  ::-webkit-scrollbar-thumb{background:#2a2a4a;border-radius:2px}
+  select option{background:#12122a;color:#fff}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+// ── CONSTANTS ────────────────────────────────────────────────────────────────
+const STAGES = ["New","Contacted","Engaged","Discovery Booked","Qualified","Proposal","Negotiation","Closed Won","Closed Lost"];
+const INDUSTRIES = ["Healthcare","Real Estate","E-commerce","EdTech","Tourism","Customer Support","Sales Team","Service Business","Hospital","Clinic"];
+const PERSONAS = ["Founder","CEO","COO","Head of Operations","Revenue Leader","Sales Director","Customer Support Head","Practice Manager","Operations Manager"];
+const PAIN_MAP = {
+  Healthcare:["appointment booking delays","patient follow-up gaps","missed inbound calls","billing coordination drag","admin overhead"],
+  "Real Estate":["lead routing inefficiency","CRM follow-up delays","inquiry qualification","manual lead nurturing"],
+  "E-commerce":["support ticket overload","abandoned cart workflows","order status handling","returns processing"],
+  "Sales Team":["prospect research time","outreach personalization gaps","follow-up failures","qualification bottlenecks"],
+  Hospital:["patient intake delays","scheduling conflicts","staff coordination","compliance documentation"],
+  Clinic:["appointment no-shows","patient recall","insurance verification","referral tracking"],
+  EdTech:["student onboarding","support ticket volume","enrollment follow-up","content delivery"],
+  Tourism:["booking follow-ups","inquiry handling","itinerary coordination","review management"],
+  "Customer Support":["ticket resolution time","agent handoff friction","repeat inquiry loops","SLA breaches"],
+  "Service Business":["quote generation delays","job scheduling","client follow-up","invoice chasing"],
+};
+const SAMPLE_LEADS = [
+  {id:1,name:"Sarah Mitchell",title:"CEO",company:"BrightCare Clinics",industry:"Clinic",employees:"120",website:"brightcareclinics.com",icpScore:91,intentScore:88,autoScore:94,stage:"New",notes:"",linkedinUrl:"",recentPosts:"",hiringSignals:"Hiring 3 front desk staff",painHypothesis:"",outreach:null},
+  {id:2,name:"Marcus Okonkwo",title:"Head of Operations",company:"NexaRealty Group",industry:"Real Estate",employees:"340",website:"nexarealty.com",icpScore:87,intentScore:79,autoScore:85,stage:"Contacted",notes:"",linkedinUrl:"",recentPosts:"",hiringSignals:"SDR hiring × 5",painHypothesis:"",outreach:null},
+  {id:3,name:"Priya Anand",title:"Founder",company:"CartFlow Commerce",industry:"E-commerce",employees:"65",website:"cartflowcommerce.io",icpScore:83,intentScore:92,autoScore:89,stage:"Engaged",notes:"",linkedinUrl:"",recentPosts:"",hiringSignals:"Scaling support team",painHypothesis:"",outreach:null},
+  {id:4,name:"Tom Beaumont",title:"COO",company:"EduSpark Learning",industry:"EdTech",employees:"210",website:"eduspark.co",icpScore:78,intentScore:71,autoScore:82,stage:"Discovery Booked",notes:"",linkedinUrl:"",recentPosts:"",hiringSignals:"Building ops team",painHypothesis:"",outreach:null},
+  {id:5,name:"Lina Zheng",title:"Sales Director",company:"Voyago Travel",industry:"Tourism",employees:"95",website:"voyagotravel.com",icpScore:80,intentScore:84,autoScore:77,stage:"New",notes:"",linkedinUrl:"",recentPosts:"",hiringSignals:"Manual follow-up process",painHypothesis:"",outreach:null},
+];
+
+// ── API ──────────────────────────────────────────────────────────────────────
+async function callClaude(apiKey, prompt, system) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST",
+    headers:{"Content-Type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+    body:JSON.stringify({
+      model:"claude-sonnet-4-20250514",
+      max_tokens:1000,
+      system: system || "You are a world-class B2B sales strategist and AI business consultant. Your outputs are founder-grade, consultative, pain-first, ROI-driven, and never use generic AI buzzwords. Always be specific, natural, and precise.",
+      messages:[{role:"user",content:prompt}]
+    })
+  });
+  const data = await res.json();
+  if(data.error) throw new Error(data.error.message);
+  return data.content?.[0]?.text || "";
+}
+
+// ── SMALL COMPONENTS ─────────────────────────────────────────────────────────
+function ScoreBadge({score,label}){
+  const color = score>=85?"#00ff9d":score>=70?"#ffd700":"#ff6b6b";
+  return(
+    <div style={{textAlign:"center",minWidth:42}}>
+      <div style={{fontSize:20,fontWeight:800,color,fontFamily:"'DM Mono',monospace",lineHeight:1}}>{score}</div>
+      <div style={{fontSize:9,color:"#666",textTransform:"uppercase",letterSpacing:1,marginTop:2}}>{label}</div>
+    </div>
+  );
+}
+
+function StagePill({stage}){
+  const colors={"New":"#1e1e3a","Contacted":"#0d2a4a","Engaged":"#0a2a1a","Discovery Booked":"#2a2a00","Qualified":"#2a0a3a","Proposal":"#3a1a0a","Negotiation":"#0a1a3a","Closed Won":"#0a3a1a","Closed Lost":"#2a0a0a"};
+  return <span style={{background:colors[stage]||"#1e1e2e",color:"#bbb",padding:"3px 10px",borderRadius:20,fontSize:10,fontWeight:600,whiteSpace:"nowrap"}}>{stage}</span>;
+}
+
+function Btn({onClick,disabled,children,variant="primary",small}){
+  const styles={
+    primary:{background:"#00ff9d",color:"#000",border:"none"},
+    ghost:{background:"none",color:"#888",border:"1px solid #2a2a3a"},
+    danger:{background:"none",color:"#ff6b6b",border:"1px solid #3a1a1a"},
+  };
+  return(
+    <button onClick={onClick} disabled={disabled} style={{
+      ...styles[variant],padding:small?"6px 14px":"10px 20px",borderRadius:8,
+      fontWeight:700,cursor:disabled?"not-allowed":"pointer",fontSize:small?11:13,
+      opacity:disabled?0.5:1,transition:"opacity 0.15s",whiteSpace:"nowrap"
+    }}>{children}</button>
+  );
+}
+
+function Field({label,children}){
+  return(
+    <div>
+      <label style={{fontSize:10,color:"#555",textTransform:"uppercase",letterSpacing:1.5,display:"block",marginBottom:5}}>{label}</label>
+      {children}
+    </div>
+  );
+}
+
+const inputStyle={
+  display:"block",width:"100%",background:"#12122a",border:"1px solid #2a2a3a",
+  borderRadius:8,color:"#fff",padding:"9px 12px",fontSize:13,outline:"none",
+  transition:"border-color 0.15s"
+};
+
+// ── NAV ──────────────────────────────────────────────────────────────────────
+function Nav({page,setPage,apiKey}){
+  const items=[
+    {id:"dashboard",icon:"◈",label:"Dashboard"},
+    {id:"leads",icon:"◉",label:"Leads"},
+    {id:"generator",icon:"⟡",label:"AI Generator"},
+    {id:"pipeline",icon:"⊞",label:"Pipeline"},
+    {id:"analytics",icon:"◎",label:"Analytics"},
+    {id:"settings",icon:"⚙",label:"Settings"},
+  ];
+  return(
+    <nav style={{width:215,background:"#0b0b0f",borderRight:"1px solid #1a1a28",height:"100vh",position:"fixed",left:0,top:0,display:"flex",flexDirection:"column"}}>
+      <div style={{padding:"26px 22px 18px",borderBottom:"1px solid #1a1a28"}}>
+        <div style={{fontSize:12,fontWeight:800,letterSpacing:3,color:"#00ff9d",fontFamily:"'DM Mono',monospace"}}>CLUSTERX</div>
+        <div style={{fontSize:9,color:"#444",marginTop:3,letterSpacing:2}}>OUTBOUND ENGINE v1</div>
+      </div>
+      <div style={{flex:1,padding:"14px 10px",overflowY:"auto"}}>
+        {items.map(item=>(
+          <button key={item.id} onClick={()=>setPage(item.id)} style={{
+            display:"flex",alignItems:"center",gap:10,width:"100%",padding:"9px 12px",
+            background:page===item.id?"#12122a":"transparent",
+            border:page===item.id?"1px solid #2a2a5a":"1px solid transparent",
+            borderRadius:8,color:page===item.id?"#fff":"#555",cursor:"pointer",
+            fontSize:12,textAlign:"left",marginBottom:2,transition:"all 0.12s"
+          }}>
+            <span style={{fontSize:14,color:page===item.id?"#00ff9d":"#333",width:18}}>{item.icon}</span>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div style={{padding:"0 12px 20px"}}>
+        <div style={{background:apiKey?"#0a1a0a":"#1a0a0a",border:`1px solid ${apiKey?"#1a3a1a":"#3a1a1a"}`,borderRadius:8,padding:"10px 12px"}}>
+          <div style={{fontSize:9,color:apiKey?"#00ff9d":"#ff6b6b",letterSpacing:2,fontWeight:700}}>{apiKey?"● AI LIVE":"● NO API KEY"}</div>
+          <div style={{fontSize:10,color:"#555",marginTop:2}}>{apiKey?"Claude Sonnet 4":"Set key in Settings"}</div>
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+// ── DASHBOARD ────────────────────────────────────────────────────────────────
+function Dashboard({leads}){
+  const total=leads.length;
+  const contacted=leads.filter(l=>l.stage!=="New").length;
+  const booked=leads.filter(l=>["Discovery Booked","Qualified"].includes(l.stage)).length;
+  const avgICP=total?Math.round(leads.reduce((s,l)=>s+l.icpScore,0)/total):0;
+  const stats=[
+    {label:"Total Leads",value:total,sub:"in pipeline",color:"#00ff9d"},
+    {label:"Contacted",value:contacted,sub:"outreach sent",color:"#7b9fff"},
+    {label:"Meetings Booked",value:booked,sub:"discovery calls",color:"#ffd700"},
+    {label:"Avg ICP Score",value:avgICP,sub:"fit quality",color:"#ff9d6b"},
+  ];
+  return(
+    <div>
+      <div style={{marginBottom:28}}>
+        <h1 style={{fontSize:26,fontWeight:800,color:"#fff"}}>Revenue Dashboard</h1>
+        <p style={{color:"#555",marginTop:5,fontSize:13}}>AI-powered outbound engine · ClusterX</p>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:14,marginBottom:28}}>
+        {stats.map(s=>(
+          <div key={s.label} style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:"18px 20px"}}>
+            <div style={{fontSize:34,fontWeight:800,color:s.color,fontFamily:"'DM Mono',monospace"}}>{s.value}</div>
+            <div style={{fontSize:13,color:"#ccc",marginTop:4}}>{s.label}</div>
+            <div style={{fontSize:10,color:"#555",marginTop:2}}>{s.sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:16}}>Pipeline by Stage</h3>
+          {STAGES.slice(0,6).map(stage=>{
+            const count=leads.filter(l=>l.stage===stage).length;
+            const pct=total?Math.round((count/total)*100):0;
+            return(
+              <div key={stage} style={{marginBottom:10}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                  <span style={{fontSize:11,color:"#888"}}>{stage}</span>
+                  <span style={{fontSize:11,color:"#fff",fontFamily:"'DM Mono',monospace"}}>{count}</span>
+                </div>
+                <div style={{background:"#1a1a2e",borderRadius:4,height:5}}>
+                  <div style={{background:"#00ff9d",height:"100%",borderRadius:4,width:`${pct}%`}}/>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:16}}>Top Opportunities</h3>
+          {[...leads].sort((a,b)=>b.icpScore-a.icpScore).slice(0,5).map(l=>(
+            <div key={l.id} style={{display:"flex",alignItems:"center",gap:10,marginBottom:10,padding:"8px 10px",background:"#12122a",borderRadius:8}}>
+              <div style={{width:30,height:30,borderRadius:"50%",background:"#1e1e40",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,color:"#00ff9d",fontWeight:700,flexShrink:0}}>{l.name[0]}</div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:12,color:"#fff",fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{l.name}</div>
+                <div style={{fontSize:10,color:"#666",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{l.company}</div>
+              </div>
+              <ScoreBadge score={l.icpScore} label="ICP"/>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── LEADS ─────────────────────────────────────────────────────────────────────
+function Leads({leads,setLeads,onSelect}){
+  const [search,setSearch]=useState("");
+  const [filterStage,setFilterStage]=useState("All");
+  const filtered=leads.filter(l=>
+    (filterStage==="All"||l.stage===filterStage)&&
+    (l.name.toLowerCase().includes(search.toLowerCase())||l.company.toLowerCase().includes(search.toLowerCase()))
+  );
+  function addLead(){
+    const nl={id:Date.now(),name:"New Prospect",title:"CEO",company:"Company Name",industry:"Healthcare",employees:"50",website:"",icpScore:70,intentScore:65,autoScore:72,stage:"New",notes:"",linkedinUrl:"",recentPosts:"",hiringSignals:"",painHypothesis:"",outreach:null};
+    setLeads(p=>[nl,...p]);
+    onSelect(nl);
+  }
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:22}}>
+        <div>
+          <h1 style={{fontSize:24,fontWeight:800,color:"#fff"}}>Lead Intelligence</h1>
+          <p style={{color:"#555",marginTop:4,fontSize:12}}>{filtered.length} prospects · AI-scored</p>
+        </div>
+        <Btn onClick={addLead}>+ Add Prospect</Btn>
+      </div>
+      <div style={{display:"flex",gap:10,marginBottom:18}}>
+        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search by name or company…" style={{...inputStyle,flex:1}}/>
+        <select value={filterStage} onChange={e=>setFilterStage(e.target.value)} style={{...inputStyle,width:"auto"}}>
+          <option>All</option>
+          {STAGES.map(s=><option key={s}>{s}</option>)}
+        </select>
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:7}}>
+        {filtered.map(lead=>(
+          <div key={lead.id} onClick={()=>onSelect(lead)} style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:10,padding:"14px 18px",cursor:"pointer",display:"flex",alignItems:"center",gap:14,transition:"border-color 0.12s"}}
+            onMouseEnter={e=>e.currentTarget.style.borderColor="#3a3a6a"}
+            onMouseLeave={e=>e.currentTarget.style.borderColor="#1e1e2e"}>
+            <div style={{width:38,height:38,borderRadius:"50%",background:"#1e1e40",display:"flex",alignItems:"center",justifyContent:"center",fontSize:15,color:"#00ff9d",fontWeight:700,flexShrink:0}}>{lead.name[0]}</div>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                <span style={{fontSize:13,color:"#fff",fontWeight:700}}>{lead.name}</span>
+                <StagePill stage={lead.stage}/>
+              </div>
+              <div style={{fontSize:11,color:"#777",marginTop:2}}>{lead.title} · {lead.company} · {lead.industry}</div>
+            </div>
+            <div style={{display:"flex",gap:16,flexShrink:0}}>
+              <ScoreBadge score={lead.icpScore} label="ICP"/>
+              <ScoreBadge score={lead.intentScore} label="Intent"/>
+              <ScoreBadge score={lead.autoScore} label="Auto"/>
+            </div>
+          </div>
+        ))}
+        {filtered.length===0&&<div style={{color:"#555",fontSize:13,padding:"40px 0",textAlign:"center"}}>No leads found</div>}
+      </div>
+    </div>
+  );
+}
+
+// ── PROSPECT DETAIL ───────────────────────────────────────────────────────────
+function ProspectDetail({lead,setLeads,onBack,apiKey}){
+  const [local,setLocal]=useState({...lead});
+  const [loading,setLoading]=useState("");
+  const [tab,setTab]=useState("profile");
+  const [error,setError]=useState("");
+
+  function save(updates){
+    const updated={...local,...updates};
+    setLocal(updated);
+    setLeads(prev=>prev.map(l=>l.id===lead.id?updated:l));
+  }
+
+  async function generatePain(){
+    if(!apiKey){setError("Add your API key in Settings first.");return;}
+    setError("");setLoading("pain");
+    const pain=(PAIN_MAP[local.industry]||["workflow inefficiencies","manual processes"]).join(", ");
+    try{
+      const result=await callClaude(apiKey,
+        `Analyze this B2B prospect for ClusterX (AI automation: chatbots, voice agents, workflow automation, AI agents, AI audits).
+
+Prospect: ${local.name}, ${local.title} at ${local.company}
+Industry: ${local.industry} | Employees: ${local.employees} | Website: ${local.website}
+Hiring signals: ${local.hiringSignals||"none"}
+LinkedIn activity: ${local.recentPosts||"not provided"}
+Common pain for ${local.industry}: ${pain}
+
+Generate a sharp pain analysis. Format exactly:
+PAIN: [specific operational bottleneck — one sentence]
+COST: [estimated business cost or impact]
+ANGLE: [specific ClusterX service that solves it]
+HOOK: [one-sentence outreach opener — pain-first, no product pitch, no AI buzzwords]`
+      );
+      save({painHypothesis:result});
+    }catch(e){setError(e.message);}
+    setLoading("");
+  }
+
+  async function generateOutreach(){
+    if(!apiKey){setError("Add your API key in Settings first.");return;}
+    setError("");setLoading("outreach");
+    const pain=(PAIN_MAP[local.industry]||[]).slice(0,3).join(", ");
+    try{
+      const result=await callClaude(apiKey,
+        `Write a full personalized outreach sequence for ClusterX (AI automation: chatbots, voice agents, workflow automation, AI agents).
+
+Prospect: ${local.name}, ${local.title} at ${local.company}
+Industry: ${local.industry} | Employees: ${local.employees}
+Pain hypothesis: ${local.painHypothesis||pain||"workflow inefficiencies"}
+Hiring signals: ${local.hiringSignals||"scaling operations"}
+LinkedIn activity: ${local.recentPosts||"not provided"}
+
+Return ONLY valid JSON, no markdown, no extra text:
+{"connectionNote":"under 300 chars, personal observation, zero product pitch","firstDM":"under 100 words, observation-first, one pain question, no product name","coldEmail":{"subject":"compelling subject line","body":"under 150 words, pain-first, ROI angle, soft CTA"},"followUp1":"under 60 words, reference their context, soft question","followUp2":"under 60 words, ROI angle, meeting ask","breakup":"under 50 words, graceful, leaves door open","callOpener":"under 30 words, pattern interrupt, pain-first","discoveryQuestion":"single best qualifying question for this prospect"}
+
+Rules: consultative, pain-first, no AI buzzwords, no spam language, founder tone.`
+      );
+      const clean=result.replace(/```json|```/g,"").trim();
+      save({outreach:JSON.parse(clean)});
+    }catch(e){
+      setError("Parse error — try regenerating. "+e.message);
+    }
+    setLoading("");
+  }
+
+  const tabs=["profile","pain","outreach","notes"];
+  return(
+    <div>
+      <button onClick={onBack} style={{background:"none",border:"none",color:"#666",cursor:"pointer",fontSize:12,marginBottom:18,padding:0}}>← Back to leads</button>
+      {error&&<div style={{background:"#1a0a0a",border:"1px solid #3a1a1a",borderRadius:8,padding:"10px 14px",color:"#ff6b6b",fontSize:12,marginBottom:16}}>{error}</div>}
+      <div style={{display:"flex",alignItems:"flex-start",gap:14,marginBottom:24,flexWrap:"wrap"}}>
+        <div style={{width:48,height:48,borderRadius:"50%",background:"#1e1e40",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,color:"#00ff9d",fontWeight:700,flexShrink:0}}>{local.name[0]}</div>
+        <div style={{flex:1,minWidth:200}}>
+          <input value={local.name} onChange={e=>save({name:e.target.value})} style={{fontSize:20,fontWeight:800,color:"#fff",background:"none",border:"none",outline:"none",width:"100%"}}/>
+          <div style={{fontSize:12,color:"#666",marginTop:2}}>{local.title} · {local.company}</div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+          <select value={local.stage} onChange={e=>save({stage:e.target.value})} style={{...inputStyle,width:"auto",fontSize:12}}>
+            {STAGES.map(s=><option key={s}>{s}</option>)}
+          </select>
+          <ScoreBadge score={local.icpScore} label="ICP"/>
+          <ScoreBadge score={local.intentScore} label="Intent"/>
+          <ScoreBadge score={local.autoScore} label="Auto"/>
+        </div>
+      </div>
+      <div style={{display:"flex",gap:6,marginBottom:22}}>
+        {tabs.map(t=>(
+          <button key={t} onClick={()=>setTab(t)} style={{background:tab===t?"#12122a":"transparent",border:`1px solid ${tab===t?"#2a2a5a":"#1e1e2e"}`,color:tab===t?"#fff":"#666",padding:"7px 14px",borderRadius:8,cursor:"pointer",fontSize:12,textTransform:"capitalize"}}>{t}</button>
+        ))}
+      </div>
+
+      {tab==="profile"&&(
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}>
+          {[["Title","title"],["Company","company"],["Employees","employees"],["Website","website"],["LinkedIn URL","linkedinUrl"]].map(([label,key])=>(
+            <Field key={key} label={label}><input value={local[key]||""} onChange={e=>save({[key]:e.target.value})} style={inputStyle}/></Field>
+          ))}
+          <Field label="Industry">
+            <select value={local.industry} onChange={e=>save({industry:e.target.value})} style={inputStyle}>
+              {INDUSTRIES.map(i=><option key={i}>{i}</option>)}
+            </select>
+          </Field>
+          <div style={{gridColumn:"1/-1"}}>
+            <Field label="Hiring Signals"><input value={local.hiringSignals||""} onChange={e=>save({hiringSignals:e.target.value})} placeholder="e.g. Hiring 3 SDRs, scaling support team..." style={inputStyle}/></Field>
+          </div>
+          <div style={{gridColumn:"1/-1"}}>
+            <Field label="Recent LinkedIn Posts / Activity">
+              <textarea value={local.recentPosts||""} onChange={e=>save({recentPosts:e.target.value})} rows={3} placeholder="Paste recent posts or activity notes…" style={{...inputStyle,resize:"vertical"}}/>
+            </Field>
+          </div>
+        </div>
+      )}
+
+      {tab==="pain"&&(
+        <div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <h3 style={{color:"#fff",fontSize:14,fontWeight:700}}>AI Pain Hypothesis</h3>
+            <Btn onClick={generatePain} disabled={loading==="pain"}>{loading==="pain"?"Analyzing…":"⟡ Generate Analysis"}</Btn>
+          </div>
+          {local.painHypothesis?(
+            <div style={{background:"#0a1a0a",border:"1px solid #1a3a1a",borderRadius:10,padding:18,marginBottom:14}}>
+              <pre style={{color:"#b8ffb8",fontSize:12,whiteSpace:"pre-wrap",fontFamily:"'DM Mono',monospace",lineHeight:1.8}}>{local.painHypothesis}</pre>
+            </div>
+          ):(
+            <div style={{background:"#0e0e1a",border:"1px dashed #2a2a3a",borderRadius:10,padding:40,textAlign:"center",color:"#444",fontSize:12,marginBottom:14}}>Click "Generate Analysis" to run AI pain hypothesis</div>
+          )}
+          <Field label="Edit / Override">
+            <textarea value={local.painHypothesis||""} onChange={e=>save({painHypothesis:e.target.value})} rows={6} style={{...inputStyle,resize:"vertical",fontFamily:"'DM Mono',monospace",fontSize:12,color:"#aaa"}}/>
+          </Field>
+        </div>
+      )}
+
+      {tab==="outreach"&&(
+        <div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <h3 style={{color:"#fff",fontSize:14,fontWeight:700}}>AI Outreach Sequence</h3>
+            <Btn onClick={generateOutreach} disabled={loading==="outreach"}>{loading==="outreach"?"Generating…":"⟡ Generate Sequence"}</Btn>
+          </div>
+          {local.outreach?(
+            <div style={{display:"flex",flexDirection:"column",gap:10}}>
+              {[
+                ["🔗 Connection Note","connectionNote",false],
+                ["💬 First DM","firstDM",false],
+                ["📧 Email Subject","coldEmail.subject",false],
+                ["📧 Email Body","coldEmail.body",false],
+                ["↩ Follow-up #1","followUp1",false],
+                ["↩ Follow-up #2","followUp2",false],
+                ["👋 Breakup","breakup",false],
+                ["📞 Call Opener","callOpener",false],
+                ["❓ Discovery Question","discoveryQuestion",false],
+              ].map(([label,key])=>{
+                const val=key.includes(".")?local.outreach?.[key.split(".")[0]]?.[key.split(".")[1]]:local.outreach?.[key];
+                return(
+                  <div key={key} style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:10,padding:14}}>
+                    <div style={{fontSize:10,color:"#00ff9d",fontWeight:700,marginBottom:8,textTransform:"uppercase",letterSpacing:1.5}}>{label}</div>
+                    <p style={{color:"#ccc",fontSize:12,margin:0,lineHeight:1.8}}>{val||"—"}</p>
+                  </div>
+                );
+              })}
+            </div>
+          ):(
+            <div style={{background:"#0e0e1a",border:"1px dashed #2a2a3a",borderRadius:10,padding:40,textAlign:"center",color:"#444",fontSize:12}}>
+              {local.painHypothesis?'Click "Generate Sequence" to create full outreach':"Generate pain hypothesis first for best results"}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab==="notes"&&(
+        <Field label="Notes & Context">
+          <textarea value={local.notes||""} onChange={e=>save({notes:e.target.value})} rows={14} placeholder="Call notes, objections, follow-up context, next steps…" style={{...inputStyle,resize:"vertical",lineHeight:1.8,fontSize:13,color:"#ccc"}}/>
+        </Field>
+      )}
+    </div>
+  );
+}
+
+// ── GENERATOR ─────────────────────────────────────────────────────────────────
+function Generator({apiKey}){
+  const [form,setForm]=useState({name:"",title:"CEO",company:"",industry:"Healthcare",employees:"",hiringSignals:"",recentPosts:"",website:""});
+  const [type,setType]=useState("full");
+  const [loading,setLoading]=useState(false);
+  const [result,setResult]=useState(null);
+  const [error,setError]=useState("");
+
+  function upd(k,v){setForm(p=>({...p,[k]:v}));}
+
+  async function generate(){
+    if(!apiKey){setError("Add your API key in Settings first.");return;}
+    setError("");setLoading(true);setResult(null);
+    const pain=(PAIN_MAP[form.industry]||[]).slice(0,3).join(", ");
+    const prospect=`${form.name||"the prospect"}, ${form.title} at ${form.company||"their company"} (${form.industry}, ${form.employees||"unknown"} employees)`;
+    try{
+      let prompt;
+      if(type==="full"){
+        prompt=`Write a full personalized outreach sequence for ClusterX (AI automation: chatbots, voice agents, workflow automation, AI agents, AI audits).
+
+Prospect: ${prospect}
+Website: ${form.website} | Hiring signals: ${form.hiringSignals||"none"} | LinkedIn activity: ${form.recentPosts||"none"}
+Common pain for ${form.industry}: ${pain}
+
+Return ONLY valid JSON, no markdown:
+{"painHypothesis":"2-3 sentences: bottleneck + business cost + ClusterX angle","connectionNote":"under 300 chars, personal, no pitch","firstDM":"under 100 words, observation-first, one pain question","coldEmail":{"subject":"compelling subject","body":"under 150 words, pain-first, ROI, soft CTA"},"followUp1":"under 60 words","followUp2":"under 60 words, meeting ask","breakup":"under 50 words, graceful","callOpener":"under 30 words, pattern interrupt","discoveryQuestion":"single best qualifying question"}
+
+Rules: consultative, pain-first, no AI buzzwords, founder tone.`;
+      } else {
+        prompt=`Write ONE personalized ${type} for ClusterX (AI automation) for: ${prospect}
+Hiring signals: ${form.hiringSignals||"none"} | Recent activity: ${form.recentPosts||"none"}
+Pain areas: ${pain}
+Rules: pain-first, consultative, no AI buzzwords, founder tone, under 150 words.`;
+      }
+      const res=await callClaude(apiKey,prompt);
+      if(type==="full"){
+        try{setResult({type:"json",data:JSON.parse(res.replace(/```json|```/g,"").trim())});}
+        catch{setResult({type:"text",data:res});}
+      } else {
+        setResult({type:"text",data:res});
+      }
+    }catch(e){setError(e.message);}
+    setLoading(false);
+  }
+
+  return(
+    <div>
+      <div style={{marginBottom:24}}>
+        <h1 style={{fontSize:24,fontWeight:800,color:"#fff"}}>AI Outreach Generator</h1>
+        <p style={{color:"#555",marginTop:4,fontSize:12}}>Generate personalized sequences · powered by Claude</p>
+      </div>
+      {error&&<div style={{background:"#1a0a0a",border:"1px solid #3a1a1a",borderRadius:8,padding:"10px 14px",color:"#ff6b6b",fontSize:12,marginBottom:16}}>{error}</div>}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:20}}>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:18}}>Prospect Input</h3>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            {[["Name","name"],["Company","company"],["Website","website"],["Employees","employees"]].map(([label,key])=>(
+              <Field key={key} label={label}><input value={form[key]} onChange={e=>upd(key,e.target.value)} style={inputStyle}/></Field>
+            ))}
+            <Field label="Title">
+              <select value={form.title} onChange={e=>upd("title",e.target.value)} style={inputStyle}>
+                {PERSONAS.map(p=><option key={p}>{p}</option>)}
+              </select>
+            </Field>
+            <Field label="Industry">
+              <select value={form.industry} onChange={e=>upd("industry",e.target.value)} style={inputStyle}>
+                {INDUSTRIES.map(i=><option key={i}>{i}</option>)}
+              </select>
+            </Field>
+            <Field label="Hiring Signals"><input value={form.hiringSignals} onChange={e=>upd("hiringSignals",e.target.value)} placeholder="e.g. Hiring 5 SDRs…" style={inputStyle}/></Field>
+            <Field label="Recent LinkedIn Activity">
+              <textarea value={form.recentPosts} onChange={e=>upd("recentPosts",e.target.value)} rows={3} placeholder="Paste recent posts or notes…" style={{...inputStyle,resize:"vertical"}}/>
+            </Field>
+            <Field label="Output Type">
+              <select value={type} onChange={e=>setType(e.target.value)} style={inputStyle}>
+                <option value="full">Full Sequence (all 7 touches)</option>
+                <option value="LinkedIn DM">LinkedIn DM Only</option>
+                <option value="cold email">Cold Email Only</option>
+                <option value="follow-up message">Follow-up Only</option>
+                <option value="call script opener">Call Script Only</option>
+              </select>
+            </Field>
+            <Btn onClick={generate} disabled={loading}>{loading?"⟡ Generating…":"⟡ Generate Outreach"}</Btn>
+          </div>
+        </div>
+
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22,overflowY:"auto",maxHeight:"78vh"}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:16}}>Generated Output</h3>
+          {!result&&!loading&&<div style={{color:"#444",fontSize:12,padding:"60px 0",textAlign:"center"}}>Fill in prospect details and hit Generate</div>}
+          {loading&&<div style={{color:"#555",fontSize:12,padding:"60px 0",textAlign:"center"}}>Claude is writing your sequence…</div>}
+          {result?.type==="json"&&(
+            <div style={{display:"flex",flexDirection:"column",gap:10}}>
+              {Object.entries(result.data).map(([key,val])=>(
+                <div key={key} style={{background:"#12122a",border:"1px solid #1e1e3a",borderRadius:8,padding:12}}>
+                  <div style={{fontSize:9,color:"#00ff9d",fontWeight:700,textTransform:"uppercase",letterSpacing:2,marginBottom:7}}>{key.replace(/([A-Z])/g,' $1').trim()}</div>
+                  {typeof val==="object"?Object.entries(val).map(([k,v])=>(
+                    <div key={k} style={{marginBottom:4}}><span style={{fontSize:10,color:"#555"}}>{k}: </span><span style={{fontSize:12,color:"#ccc"}}>{v}</span></div>
+                  )):<p style={{fontSize:12,color:"#ccc",margin:0,lineHeight:1.8}}>{val}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+          {result?.type==="text"&&<pre style={{color:"#ccc",fontSize:12,whiteSpace:"pre-wrap",lineHeight:1.8}}>{result.data}</pre>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── PIPELINE ──────────────────────────────────────────────────────────────────
+function Pipeline({leads,setLeads}){
+  const stages=STAGES.slice(0,7);
+  return(
+    <div>
+      <h1 style={{fontSize:24,fontWeight:800,color:"#fff",marginBottom:22}}>Pipeline View</h1>
+      <div style={{display:"flex",gap:12,overflowX:"auto",paddingBottom:16}}>
+        {stages.map(stage=>{
+          const sl=leads.filter(l=>l.stage===stage);
+          return(
+            <div key={stage} style={{minWidth:190,background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:10,padding:14,flexShrink:0}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:12}}>
+                <span style={{fontSize:10,color:"#777",textTransform:"uppercase",letterSpacing:1}}>{stage}</span>
+                <span style={{fontSize:11,color:"#00ff9d",fontFamily:"'DM Mono',monospace"}}>{sl.length}</span>
+              </div>
+              {sl.map(l=>(
+                <div key={l.id} style={{background:"#12122a",border:"1px solid #1e1e3a",borderRadius:8,padding:10,marginBottom:8}}>
+                  <div style={{fontSize:12,color:"#fff",fontWeight:600}}>{l.name}</div>
+                  <div style={{fontSize:10,color:"#666",marginTop:2}}>{l.company}</div>
+                  <div style={{display:"flex",justifyContent:"space-between",marginTop:8,alignItems:"center"}}>
+                    <span style={{fontSize:9,color:"#555"}}>{l.industry}</span>
+                    <span style={{fontSize:11,color:"#00ff9d",fontFamily:"'DM Mono',monospace"}}>{l.icpScore}</span>
+                  </div>
+                  <select value={l.stage} onChange={e=>setLeads(prev=>prev.map(p=>p.id===l.id?{...p,stage:e.target.value}:p))} style={{marginTop:8,background:"#0b0b1a",border:"1px solid #2a2a3a",borderRadius:6,color:"#aaa",padding:"4px 6px",fontSize:10,width:"100%"}}>
+                    {STAGES.map(s=><option key={s}>{s}</option>)}
+                  </select>
+                </div>
+              ))}
+              {sl.length===0&&<div style={{color:"#333",fontSize:10,textAlign:"center",padding:"20px 0"}}>Empty</div>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── ANALYTICS ─────────────────────────────────────────────────────────────────
+function Analytics({leads}){
+  const total=leads.length||1;
+  const byInd=INDUSTRIES.map(i=>({i,c:leads.filter(l=>l.industry===i).length})).filter(x=>x.c>0);
+  const avg={icp:Math.round(leads.reduce((s,l)=>s+l.icpScore,0)/total),intent:Math.round(leads.reduce((s,l)=>s+l.intentScore,0)/total),auto:Math.round(leads.reduce((s,l)=>s+l.autoScore,0)/total)};
+  return(
+    <div>
+      <h1 style={{fontSize:24,fontWeight:800,color:"#fff",marginBottom:22}}>Analytics</h1>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:18}}>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:16}}>Pipeline by Industry</h3>
+          {byInd.map(({i,c})=>(
+            <div key={i} style={{display:"flex",alignItems:"center",gap:10,marginBottom:10}}>
+              <span style={{fontSize:11,color:"#888",width:110,flexShrink:0}}>{i}</span>
+              <div style={{flex:1,background:"#1a1a2e",borderRadius:4,height:7}}>
+                <div style={{background:"#00ff9d",height:"100%",borderRadius:4,width:`${(c/total)*100}%`}}/>
+              </div>
+              <span style={{fontSize:11,color:"#fff",fontFamily:"'DM Mono',monospace",width:18,textAlign:"right"}}>{c}</span>
+            </div>
+          ))}
+        </div>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:18}}>Average AI Scores</h3>
+          {[["ICP Fit",avg.icp,"#00ff9d"],["Buying Intent",avg.intent,"#7b9fff"],["Automation Opp.",avg.auto,"#ffd700"]].map(([label,score,color])=>(
+            <div key={label} style={{marginBottom:20}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                <span style={{fontSize:12,color:"#999"}}>{label}</span>
+                <span style={{fontSize:22,fontWeight:800,color,fontFamily:"'DM Mono',monospace",lineHeight:1}}>{score}</span>
+              </div>
+              <div style={{background:"#1a1a2e",borderRadius:6,height:8}}>
+                <div style={{background:color,height:"100%",borderRadius:6,width:`${score}%`,opacity:0.85}}/>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:16}}>Stage Funnel</h3>
+          {STAGES.slice(0,7).map(stage=>{
+            const c=leads.filter(l=>l.stage===stage).length;
+            return(
+              <div key={stage} style={{display:"flex",alignItems:"center",gap:10,marginBottom:9}}>
+                <span style={{fontSize:10,color:"#777",width:130,flexShrink:0}}>{stage}</span>
+                <div style={{flex:1,background:"#1a1a2e",borderRadius:4,height:6}}>
+                  <div style={{background:"#7b9fff",height:"100%",borderRadius:4,width:`${(c/total)*100}%`}}/>
+                </div>
+                <span style={{fontSize:11,color:"#fff",fontFamily:"'DM Mono',monospace",width:18,textAlign:"right"}}>{c}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:22}}>
+          <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:16}}>Engine Status</h3>
+          {[
+            ["Total Prospects",leads.length,"#fff"],
+            ["Sequences Generated",leads.filter(l=>l.outreach).length,"#00ff9d"],
+            ["Pain Analyses Run",leads.filter(l=>l.painHypothesis).length,"#7b9fff"],
+            ["High-Intent (>80)",leads.filter(l=>l.intentScore>80).length,"#ffd700"],
+            ["ICP Score >85",leads.filter(l=>l.icpScore>85).length,"#ff9d6b"],
+          ].map(([label,val,color])=>(
+            <div key={label} style={{display:"flex",justifyContent:"space-between",padding:"10px 0",borderBottom:"1px solid #1a1a2a"}}>
+              <span style={{fontSize:12,color:"#888"}}>{label}</span>
+              <span style={{fontSize:18,fontWeight:800,color,fontFamily:"'DM Mono',monospace",lineHeight:1}}>{val}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── SETTINGS ──────────────────────────────────────────────────────────────────
+function Settings({apiKey,setApiKey}){
+  const [draft,setDraft]=useState(apiKey);
+  const [saved,setSaved]=useState(false);
+  function save(){
+    setApiKey(draft);
+    localStorage.setItem("clusterx_api_key",draft);
+    setSaved(true);
+    setTimeout(()=>setSaved(false),2000);
+  }
+  return(
+    <div style={{maxWidth:560}}>
+      <h1 style={{fontSize:24,fontWeight:800,color:"#fff",marginBottom:6}}>Settings</h1>
+      <p style={{color:"#555",fontSize:12,marginBottom:28}}>Configure your ClusterX Outbound Engine</p>
+      <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:24,marginBottom:20}}>
+        <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:6}}>Anthropic API Key</h3>
+        <p style={{color:"#555",fontSize:11,marginBottom:14,lineHeight:1.6}}>Required for AI pain analysis and outreach generation. Get your key at <a href="https://console.anthropic.com" target="_blank" style={{color:"#00ff9d"}}>console.anthropic.com</a>. Stored locally in your browser only.</p>
+        <input type="password" value={draft} onChange={e=>setDraft(e.target.value)} placeholder="sk-ant-…" style={{...inputStyle,marginBottom:12,fontFamily:"'DM Mono',monospace"}}/>
+        <Btn onClick={save}>{saved?"✓ Saved":"Save API Key"}</Btn>
+      </div>
+      <div style={{background:"#0e0e1a",border:"1px solid #1e1e2e",borderRadius:12,padding:24}}>
+        <h3 style={{color:"#fff",fontSize:13,fontWeight:700,marginBottom:10}}>About</h3>
+        <div style={{fontSize:12,color:"#666",lineHeight:1.8}}>
+          <div>Engine: ClusterX Outbound Engine v1.0</div>
+          <div>AI Model: Claude Sonnet 4 (claude-sonnet-4-20250514)</div>
+          <div>Built for: ClusterX · <a href="https://www.clusterx.ai" target="_blank" style={{color:"#00ff9d"}}>clusterx.ai</a></div>
+          <div style={{marginTop:10,color:"#444",fontSize:11}}>Your API key is stored in localStorage and never sent anywhere except the Anthropic API directly from your browser.</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── APP ───────────────────────────────────────────────────────────────────────
+function App(){
+  const [page,setPage]=useState("dashboard");
+  const [leads,setLeads]=useState(()=>{
+    try{const s=localStorage.getItem("clusterx_leads");return s?JSON.parse(s):SAMPLE_LEADS;}
+    catch{return SAMPLE_LEADS;}
+  });
+  const [selectedLead,setSelectedLead]=useState(null);
+  const [apiKey,setApiKey]=useState(()=>localStorage.getItem("clusterx_api_key")||"");
+
+  useEffect(()=>{
+    try{localStorage.setItem("clusterx_leads",JSON.stringify(leads));}catch{}
+  },[leads]);
+
+  function handleSelectLead(lead){setSelectedLead(lead);setPage("leadDetail");}
+  function handleSetPage(p){setPage(p);setSelectedLead(null);}
+
+  function exportCSV(){
+    const cols=["name","title","company","industry","employees","icpScore","intentScore","autoScore","stage","hiringSignals","website"];
+    const csv=[cols.join(","),...leads.map(l=>cols.map(c=>`"${(l[c]||"").toString().replace(/"/g,'""')}"`).join(","))].join("\n");
+    const a=document.createElement("a");
+    a.href="data:text/csv;charset=utf-8,"+encodeURIComponent(csv);
+    a.download="clusterx-leads.csv";a.click();
+  }
+
+  const navPage=page==="leadDetail"?"leads":page;
+
+  return(
+    <>
+      <Nav page={navPage} setPage={handleSetPage} apiKey={apiKey}/>
+      <main style={{marginLeft:215,padding:"32px 36px",minHeight:"100vh"}}>
+        {page==="dashboard"&&<Dashboard leads={leads}/>}
+        {page==="leads"&&<Leads leads={leads} setLeads={setLeads} onSelect={handleSelectLead}/>}
+        {page==="leadDetail"&&selectedLead&&<ProspectDetail lead={selectedLead} setLeads={setLeads} onBack={()=>handleSetPage("leads")} apiKey={apiKey}/>}
+        {page==="generator"&&<Generator apiKey={apiKey}/>}
+        {page==="pipeline"&&<Pipeline leads={leads} setLeads={setLeads}/>}
+        {page==="analytics"&&<Analytics leads={leads}/>}
+        {page==="settings"&&<Settings apiKey={apiKey} setApiKey={setApiKey}/>}
+        <div style={{marginTop:40,paddingTop:16,borderTop:"1px solid #1a1a22",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <span style={{fontSize:10,color:"#333"}}>ClusterX Outbound Engine · Claude Sonnet 4</span>
+          <button onClick={exportCSV} style={{background:"none",border:"1px solid #2a2a3a",color:"#555",padding:"5px 12px",borderRadius:6,cursor:"pointer",fontSize:10}}>Export CSV</button>
+        </div>
+      </main>
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
